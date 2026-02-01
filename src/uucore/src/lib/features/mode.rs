@@ -7,6 +7,7 @@
 
 // spell-checker:ignore (vars) fperm srwx
 
+#[cfg(not(target_os = "wasi"))]
 use libc::umask;
 
 pub fn parse_numeric(fperm: u32, mut mode: &str, considering_dir: bool) -> Result<u32, String> {
@@ -169,6 +170,12 @@ pub fn parse(mode_string: &str, considering_dir: bool, umask: u32) -> Result<u32
     parse_chmod(0, mode_string, considering_dir, umask)
 }
 
+#[cfg(target_os = "wasi")]
+pub fn get_umask() -> u32 {
+    0
+}
+
+#[cfg(not(target_os = "wasi"))]
 pub fn get_umask() -> u32 {
     // There's no portable way to read the umask without changing it.
     // We have to replace it and then quickly set it back, hopefully before

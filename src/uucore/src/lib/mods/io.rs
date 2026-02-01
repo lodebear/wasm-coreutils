@@ -73,6 +73,12 @@ impl OwnedFileDescriptorOrHandle {
     }
 
     /// instantiates a corresponding `Stdio`
+    #[cfg(target_os = "wasi")]
+    pub fn into_stdio(self) -> Stdio {
+        Stdio::from(File::from(self.fx))
+    }
+
+    #[cfg(not(target_os = "wasi"))]
     pub fn into_stdio(self) -> Stdio {
         Stdio::from(self.fx)
     }

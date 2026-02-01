@@ -1834,12 +1834,23 @@ pub(crate) fn copy_attributes(
     Ok(())
 }
 
+#[cfg(target_os = "wasi")]
 fn symlink_file(
     source: &Path,
     dest: &Path,
     symlinked_files: &mut HashSet<FileInformation>,
 ) -> CopyResult<()> {
-    #[cfg(not(windows))]
+    let _ = (source, dest, symlinked_files);
+    Err(CpError::NotImplemented(options::SYMBOLIC_LINK.to_string()))
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn symlink_file(
+    source: &Path,
+    dest: &Path,
+    symlinked_files: &mut HashSet<FileInformation>,
+) -> CopyResult<()> {
+    #[cfg(unix)]
     {
         std::os::unix::fs::symlink(source, dest).map_err(|e| {
             CpError::IoErrContext(

@@ -48,8 +48,16 @@ macro_rules! has {
 /// Information to uniquely identify a file
 pub struct FileInformation(
     #[cfg(unix)] nix::sys::stat::FileStat,
+    #[cfg(target_os = "wasi")] WasiFileInfo,
     #[cfg(windows)] winapi_util::file::Information,
 );
+
+#[cfg(target_os = "wasi")]
+#[derive(Debug, Clone)]
+struct WasiFileInfo {
+    path: PathBuf,
+    size: u64,
+}
 
 impl FileInformation {
     /// Get information from a currently open file
@@ -95,6 +103,24 @@ impl FileInformation {
             let file = open_options.read(true).open(path.as_ref())?;
             Self::from_file(&file)
         }
+        #[cfg(target_os = "wasi")]
+        {
+            let path = path.as_ref();
+            let metadata = if dereference {
+                fs::metadata(path)
+            } else {
+                fs::symlink_metadata(path)
+            }?;
+            let info_path = if dereference {
+                fs::canonicalize(path)?
+            } else {
+                path.to_path_buf()
+            };
+            Ok(Self(WasiFileInfo {
+                path: info_path,
+                size: metadata.len(),
+            }))
+        }
     }
 
     pub fn file_size(&self) -> u64 {
@@ -102,6 +128,10 @@ impl FileInformation {
         {
             assert!(self.0.st_size >= 0, "File size is negative");
             self.0.st_size.try_into().unwrap()
+        }
+        #[cfg(target_os = "wasi")]
+        {
+            self.0.size
         }
         #[cfg(target_os = "windows")]
         {
@@ -157,6 +187,8 @@ impl FileInformation {
         return self.0.st_nlink.try_into().unwrap();
         #[cfg(windows)]
         return self.0.number_of_links();
+        #[cfg(target_os = "wasi")]
+        return 1;
     }
 
     #[cfg(unix)]
@@ -166,12 +198,24 @@ impl FileInformation {
         #[cfg(any(target_os = "netbsd", not(target_pointer_width = "64")))]
         return self.0.st_ino.into();
     }
+
+    #[cfg(target_os = "wasi")]
+    pub fn inode(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg(unix)]
 impl PartialEq for FileInformation {
     fn eq(&self, other: &Self) -> bool {
         self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino
+    }
+}
+
+#[cfg(target_os = "wasi")]
+impl PartialEq for FileInformation {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.path == other.0.path
     }
 }
 
@@ -191,6 +235,10 @@ impl Hash for FileInformation {
         {
             self.0.st_dev.hash(state);
             self.0.st_ino.hash(state);
+        }
+        #[cfg(target_os = "wasi")]
+        {
+            self.0.path.hash(state);
         }
         #[cfg(target_os = "windows")]
         {
@@ -708,6 +756,15 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
         .is_some_and(|&byte| byte == b'/')
 }
 
+#[cfg(target_os = "wasi")]
+pub fn path_ends_with_terminator(path: &Path) -> bool {
+    use std::os::wasi::ffi::OsStrExt;
+    path.as_os_str()
+        .as_bytes()
+        .last()
+        .is_some_and(|&byte| byte == b'/')
+}
+
 #[cfg(windows)]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
     use std::os::windows::prelude::OsStrExt;
@@ -745,11 +802,17 @@ pub fn is_stdin_directory(stdin: &Stdin) -> bool {
         }
         false
     }
+
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = stdin;
+        false
+    }
 }
 
 pub mod sane_blksize {
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     use std::{fs::metadata, path::Path};
 
@@ -772,19 +835,14 @@ pub mod sane_blksize {
     ///
     /// If the metadata contain invalid values a meaningful adaption
     /// of that value is done.
-    pub fn sane_blksize_from_metadata(
-        #[cfg(unix)] metadata: &std::fs::Metadata,
-        #[cfg(not(unix))] _: &std::fs::Metadata,
-    ) -> u64 {
-        #[cfg(not(target_os = "windows"))]
-        {
-            sane_blksize(metadata.blksize())
-        }
+    #[cfg(unix)]
+    pub fn sane_blksize_from_metadata(metadata: &std::fs::Metadata) -> u64 {
+        sane_blksize(metadata.blksize())
+    }
 
-        #[cfg(target_os = "windows")]
-        {
-            DEFAULT
-        }
+    #[cfg(not(unix))]
+    pub fn sane_blksize_from_metadata(_: &std::fs::Metadata) -> u64 {
+        DEFAULT
     }
 
     /// Provides the blksize information from given file path's filesystem.
