@@ -3,6 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 // spell-checker:ignore (ToDO) copydir ficlone fiemap ftruncate linkgs lstat nlink nlinks pathbuf pwrite reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO
+#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -1222,6 +1223,16 @@ impl Options {
             context,
         };
 
+        #[cfg(target_os = "wasi")]
+        {
+            if options.copy_mode == CopyMode::Link {
+                return Err(CpError::NotImplemented(options::LINK.to_string()));
+            }
+            if options.preserve_hard_links() {
+                return Err(CpError::NotImplemented("preserve=links".to_string()));
+            }
+        }
+
         Ok(options)
     }
 
@@ -1840,8 +1851,18 @@ fn symlink_file(
     dest: &Path,
     symlinked_files: &mut HashSet<FileInformation>,
 ) -> CopyResult<()> {
-    let _ = (source, dest, symlinked_files);
-    Err(CpError::NotImplemented(options::SYMBOLIC_LINK.to_string()))
+    std::os::wasi::fs::symlink_path(source, dest).map_err(|e| {
+        CpError::IoErrContext(
+            e,
+            translate!("cp-error-cannot-create-symlink",
+                       "dest" => get_filename(dest).unwrap_or("?").quote(),
+                       "source" => get_filename(source).unwrap_or("?").quote()),
+        )
+    })?;
+    if let Ok(file_info) = FileInformation::from_path(dest, false) {
+        symlinked_files.insert(file_info);
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "wasi"))]
