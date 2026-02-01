@@ -3,26 +3,34 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 // spell-checker:ignore datetime
+#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
 
 use uucore::error::{UError, UResult, USimpleError};
 use uucore::translate;
 
 use clap::builder::ValueParser;
 use uucore::display::Quotable;
-use uucore::fs::{display_permissions, major, minor};
-use uucore::fsext::{
-    FsMeta, MetadataTimeField, StatFs, metadata_get_time, pretty_filetype, pretty_fstype,
-    read_fs_list, statfs,
-};
+use uucore::fs::display_permissions;
+#[cfg(not(target_os = "wasi"))]
+use uucore::fs::{major, minor};
+use uucore::fsext::{MetadataTimeField, metadata_get_time, read_fs_list};
+#[cfg(not(target_os = "wasi"))]
+use uucore::fsext::{FsMeta, StatFs, pretty_filetype, pretty_fstype, statfs};
+#[cfg(not(target_os = "wasi"))]
 use uucore::libc::mode_t;
-use uucore::{entries, format_usage, show_error, show_warning};
+use uucore::{format_usage, show_error, show_warning};
+#[cfg(not(target_os = "wasi"))]
+use uucore::entries;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::{FileType, Metadata};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(target_os = "wasi")]
+use std::os::wasi::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::{env, fs};
 
@@ -72,6 +80,160 @@ struct Flags {
     group: bool,
     major: bool,
     minor: bool,
+}
+
+#[cfg(target_os = "wasi")]
+mod entries {
+    pub fn uid2usr(_uid: u32) -> Result<String, ()> {
+        Err(())
+    }
+
+    pub fn gid2grp(_gid: u32) -> Result<String, ()> {
+        Err(())
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn major(_dev: u64) -> u64 {
+    0
+}
+
+#[cfg(target_os = "wasi")]
+fn minor(_dev: u64) -> u64 {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn meta_mode(meta: &Metadata) -> u32 {
+    meta.mode()
+}
+
+#[cfg(target_os = "wasi")]
+fn meta_mode(_meta: &Metadata) -> u32 {
+    0
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn meta_mode(_meta: &Metadata) -> u32 {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn meta_blocks(meta: &Metadata) -> u64 {
+    meta.blocks()
+}
+
+#[cfg(target_os = "wasi")]
+fn meta_blocks(_meta: &Metadata) -> u64 {
+    0
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn meta_blocks(_meta: &Metadata) -> u64 {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn meta_blksize(meta: &Metadata) -> u64 {
+    meta.blksize()
+}
+
+#[cfg(target_os = "wasi")]
+fn meta_blksize(_meta: &Metadata) -> u64 {
+    0
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn meta_blksize(_meta: &Metadata) -> u64 {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn meta_uid(meta: &Metadata) -> u32 {
+    meta.uid()
+}
+
+#[cfg(target_os = "wasi")]
+fn meta_uid(_meta: &Metadata) -> u32 {
+    0
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn meta_uid(_meta: &Metadata) -> u32 {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn meta_gid(meta: &Metadata) -> u32 {
+    meta.gid()
+}
+
+#[cfg(target_os = "wasi")]
+fn meta_gid(_meta: &Metadata) -> u32 {
+    0
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn meta_gid(_meta: &Metadata) -> u32 {
+    0
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn meta_rdev(meta: &Metadata) -> u64 {
+    meta.rdev()
+}
+
+#[cfg(target_os = "wasi")]
+fn meta_rdev(_meta: &Metadata) -> u64 {
+    0
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn meta_rdev(_meta: &Metadata) -> u64 {
+    0
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn pretty_filetype_for_meta(_file_type: &FileType, meta: &Metadata) -> String {
+    pretty_filetype(meta_mode(meta) as mode_t, meta.len())
+}
+
+#[cfg(target_os = "wasi")]
+fn pretty_filetype_for_meta(file_type: &FileType, meta: &Metadata) -> String {
+    if file_type.is_file() {
+        if meta.len() == 0 {
+            "regular empty file".to_owned()
+        } else {
+            "regular file".to_owned()
+        }
+    } else if file_type.is_dir() {
+        "directory".to_owned()
+    } else if file_type.is_symlink() {
+        "symbolic link".to_owned()
+    } else if file_type.is_char_device() {
+        "character special file".to_owned()
+    } else if file_type.is_block_device() {
+        "block special file".to_owned()
+    } else if file_type.is_socket() {
+        "socket".to_owned()
+    } else {
+        "unknown".to_owned()
+    }
+}
+
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn file_type_is_fifo(file_type: &FileType) -> bool {
+    file_type.is_fifo()
+}
+
+#[cfg(target_os = "wasi")]
+fn file_type_is_fifo(_file_type: &FileType) -> bool {
+    false
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn file_type_is_fifo(_file_type: &FileType) -> bool {
+    false
 }
 
 /// checks if the string is within the specified bound,
@@ -482,6 +644,7 @@ fn get_quoted_file_name(
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn process_token_filesystem(t: &Token, meta: &StatFs, display_name: &str) {
     match *t {
         Token::Byte(byte) => write_raw_byte(byte),
@@ -997,7 +1160,7 @@ impl Stater {
         let mut stdin_is_fifo = false;
         if cfg!(unix) {
             if let Ok(md) = fs::metadata("/dev/stdin") {
-                stdin_is_fifo = md.file_type().is_fifo();
+                stdin_is_fifo = file_type_is_fifo(&md.file_type());
             }
         }
 
@@ -1032,11 +1195,11 @@ impl Stater {
             } => {
                 let output = match format {
                     // access rights in octal
-                    'a' => OutputType::UnsignedOct(0o7777 & meta.mode()),
+                    'a' => OutputType::UnsignedOct(0o7777 & meta_mode(meta)),
                     // access rights in human readable form
                     'A' => OutputType::Str(display_permissions(meta, true)),
                     // number of blocks allocated (see %B)
-                    'b' => OutputType::Unsigned(meta.blocks()),
+                    'b' => OutputType::Unsigned(meta_blocks(meta)),
 
                     // the size in bytes of each block reported by %b
                     // FIXME: blocksize differs on various platform
@@ -1078,15 +1241,15 @@ impl Stater {
                     // device number in hex
                     'D' => OutputType::UnsignedHex(meta.dev()),
                     // raw mode in hex
-                    'f' => OutputType::UnsignedHex(meta.mode() as u64),
+                    'f' => OutputType::UnsignedHex(meta_mode(meta) as u64),
                     // file type
-                    'F' => OutputType::Str(pretty_filetype(meta.mode() as mode_t, meta.len())),
+                    'F' => OutputType::Str(pretty_filetype_for_meta(file_type, meta)),
                     // group ID of owner
-                    'g' => OutputType::Unsigned(meta.gid() as u64),
+                    'g' => OutputType::Unsigned(meta_gid(meta) as u64),
                     // group name of owner
                     'G' => {
                         let group_name =
-                            entries::gid2grp(meta.gid()).unwrap_or_else(|_| "UNKNOWN".to_owned());
+                            entries::gid2grp(meta_gid(meta)).unwrap_or_else(|_| "UNKNOWN".to_owned());
                         OutputType::Str(group_name)
                     }
                     // number of hard links
@@ -1107,21 +1270,21 @@ impl Stater {
                         OutputType::Str(file_name)
                     }
                     // optimal I/O transfer size hint
-                    'o' => OutputType::Unsigned(meta.blksize()),
+                    'o' => OutputType::Unsigned(meta_blksize(meta)),
                     // total size, in bytes
                     's' => OutputType::Integer(meta.len() as i64),
                     // major device type in hex, for character/block device special
                     // files
-                    't' => OutputType::UnsignedHex(major(meta.rdev() as _) as u64),
+                    't' => OutputType::UnsignedHex(major(meta_rdev(meta) as _) as u64),
                     // minor device type in hex, for character/block device special
                     // files
-                    'T' => OutputType::UnsignedHex(minor(meta.rdev() as _) as u64),
+                    'T' => OutputType::UnsignedHex(minor(meta_rdev(meta) as _) as u64),
                     // user ID of owner
-                    'u' => OutputType::Unsigned(meta.uid() as u64),
+                    'u' => OutputType::Unsigned(meta_uid(meta) as u64),
                     // user name of owner
                     'U' => {
                         let user_name =
-                            entries::uid2usr(meta.uid()).unwrap_or_else(|_| "UNKNOWN".to_owned());
+                            entries::uid2usr(meta_uid(meta)).unwrap_or_else(|_| "UNKNOWN".to_owned());
                         OutputType::Str(user_name)
                     }
 
@@ -1158,10 +1321,10 @@ impl Stater {
                             .map_or((0, 0), system_time_to_sec);
                         OutputType::Float(sec as f64 + nsec as f64 / 1_000_000_000.0)
                     }
-                    'R' => OutputType::UnsignedHex(meta.rdev()),
-                    'r' if flag.major => OutputType::Unsigned(major(meta.rdev() as _) as u64),
-                    'r' if flag.minor => OutputType::Unsigned(minor(meta.rdev() as _) as u64),
-                    'r' => OutputType::Unsigned(meta.rdev()),
+                    'R' => OutputType::UnsignedHex(meta_rdev(meta)),
+                    'r' if flag.major => OutputType::Unsigned(major(meta_rdev(meta) as _) as u64),
+                    'r' if flag.minor => OutputType::Unsigned(minor(meta_rdev(meta) as _) as u64),
+                    'r' => OutputType::Unsigned(meta_rdev(meta)),
                     _ => OutputType::Unknown,
                 };
                 print_it(&output, flag, width, precision);
@@ -1186,24 +1349,38 @@ impl Stater {
             OsString::from(file)
         };
         if self.show_fs {
-            match statfs(&file) {
-                Ok(meta) => {
-                    let tokens = &self.default_tokens;
-
-                    // Usage
-                    for t in tokens {
-                        process_token_filesystem(t, &meta, &display_name);
+            #[cfg(target_os = "wasi")]
+            {
+                show_error!(
+                    "{}",
+                    StatError::CannotReadFilesystemInfo {
+                        file: display_name.quote().to_string(),
+                        error: "filesystem mode unsupported on WASI".to_string(),
                     }
-                }
-                Err(error) => {
-                    show_error!(
-                        "{}",
-                        StatError::CannotReadFilesystemInfo {
-                            file: display_name.quote().to_string(),
-                            error
+                );
+                return 1;
+            }
+            #[cfg(not(target_os = "wasi"))]
+            {
+                match statfs(&file) {
+                    Ok(meta) => {
+                        let tokens = &self.default_tokens;
+
+                        // Usage
+                        for t in tokens {
+                            process_token_filesystem(t, &meta, &display_name);
                         }
-                    );
-                    return 1;
+                    }
+                    Err(error) => {
+                        show_error!(
+                            "{}",
+                            StatError::CannotReadFilesystemInfo {
+                                file: display_name.quote().to_string(),
+                                error
+                            }
+                        );
+                        return 1;
+                    }
                 }
             }
         } else {

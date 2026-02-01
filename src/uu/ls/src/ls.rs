@@ -3459,8 +3459,18 @@ fn display_item_name(
     name
 }
 
+#[cfg(not(target_os = "wasi"))]
+fn hyperlink_hostname() -> OsString {
+    hostname::get().unwrap_or_else(|_| OsString::from(""))
+}
+
+#[cfg(target_os = "wasi")]
+fn hyperlink_hostname() -> OsString {
+    OsString::from("")
+}
+
 fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
-    let hostname = hostname::get().unwrap_or_else(|_| OsString::from(""));
+    let hostname = hyperlink_hostname();
     let hostname = hostname.to_string_lossy();
 
     let absolute_path = fs::canonicalize(path.path()).unwrap_or_default();

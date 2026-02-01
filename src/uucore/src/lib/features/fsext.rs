@@ -527,6 +527,10 @@ pub fn read_fs_list() -> UResult<Vec<MountInfo>> {
         }
         Ok(mounts)
     }
+    #[cfg(target_os = "wasi")]
+    {
+        Ok(Vec::new())
+    }
     #[cfg(any(
         target_os = "aix",
         target_os = "redox",
