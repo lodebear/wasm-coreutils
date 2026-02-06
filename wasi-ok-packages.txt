@@ -56,6 +56,7 @@ uu_sha512sum
 uu_shred
 uu_shuf
 uu_sort
+uu_split
 uu_sleep
 uu_stat
 uu_sum
