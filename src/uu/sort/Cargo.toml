@@ -46,6 +46,8 @@ uucore = { workspace = true, features = [
 fluent = { workspace = true }
 
 [target.'cfg(not(target_os = "redox"))'.dependencies]
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
 ctrlc = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
