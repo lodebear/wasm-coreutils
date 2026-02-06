@@ -769,6 +769,12 @@ fn pathbuf_from_stdout() -> Result<PathBuf, TouchError> {
     {
         Ok(PathBuf::from("/proc/self/fd/1"))
     }
+    #[cfg(target_os = "wasi")]
+    {
+        Err(TouchError::WindowsStdoutPathError(
+            "stdout path unsupported on WASI".to_string(),
+        ))
+    }
     #[cfg(windows)]
     {
         use std::os::windows::prelude::AsRawHandle;
