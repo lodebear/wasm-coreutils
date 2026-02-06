@@ -12,6 +12,7 @@ uu_chcon
 uu_checksum_common
 uu_cksum
 uu_comm
+uu_cp
 uu_csplit
 uu_cut
 uu_date
