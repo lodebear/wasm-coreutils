@@ -4,6 +4,7 @@
 // file that was distributed with this source code.
 // spell-checker:ignore datetime
 #![cfg_attr(target_os = "wasi", feature(wasi_ext))]
+#![cfg_attr(all(target_os = "wasi", target_env = "p2"), feature(wasip2))]
 
 use uucore::error::{UError, UResult, USimpleError};
 use uucore::translate;
