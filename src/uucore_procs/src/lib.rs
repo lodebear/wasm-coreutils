@@ -34,6 +34,7 @@ pub fn main(_args: TokenStream, stream: TokenStream) -> TokenStream {
         uucore::init_startup_state_capture!();
 
         pub fn uumain(args: impl uucore::Args) -> i32 {
+            uucore::initialize_process_cwd();
             #stream
 
             // Restore SIGPIPE to default if it wasn't explicitly ignored by parent.

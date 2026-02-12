@@ -4,6 +4,7 @@
 // file that was distributed with this source code.
 //! library ~ (core/bundler file)
 // #![deny(missing_docs)] //TODO: enable this
+#![cfg_attr(all(target_os = "wasi", target_env = "p2"), feature(wasip2))]
 //
 // spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind
 
@@ -176,6 +177,43 @@ pub fn get_canonical_util_name(util_name: &str) -> &str {
 
         // Default case - return the util name as is
         _ => util_name,
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn startup_initial_cwd() -> Option<std::path::PathBuf> {
+    // Prefer wasi:cli/environment initial-cwd when Rust/WASI bindings expose it.
+    // Current toolchains used here do not surface that API yet.
+    None
+}
+
+#[cfg(target_os = "wasi")]
+fn startup_pwd_cwd() -> Option<std::path::PathBuf> {
+    std::env::var_os("PWD")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// Initializes the process working directory for WASI utilities.
+///
+/// This is a no-op on non-WASI platforms.
+pub fn initialize_process_cwd() {
+    #[cfg(target_os = "wasi")]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let Some(path) = startup_initial_cwd().or_else(startup_pwd_cwd) else {
+                return;
+            };
+            if let Err(err) = std::env::set_current_dir(&path) {
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "warning: failed to initialize WASI cwd to {:?}: {err}",
+                        path
+                    );
+                }
+            }
+        });
     }
 }
 
