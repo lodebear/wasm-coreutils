@@ -12,6 +12,7 @@ use uucore::fs;
 use uucore::show;
 use uucore::translate;
 
+#[cfg(target_env = "p1")]
 #[repr(C)]
 struct MonocpExecContext {
     argv_ptr: u32,
@@ -20,6 +21,7 @@ struct MonocpExecContext {
     cwd_len: u32,
 }
 
+#[cfg(target_env = "p1")]
 #[link(wasm_import_module = "monocp")]
 unsafe extern "C" {
     #[link_name = "exec_with_context"]
@@ -43,6 +45,18 @@ unsafe extern "C" {
     fn monocp_pipe_close(handle: u32) -> i32;
 }
 
+#[cfg(target_env = "p2")]
+mod monocp_p2 {
+    wit_bindgen::generate!({
+        path: "wit",
+        world: "monocp-world",
+    });
+}
+
+#[cfg(target_env = "p2")]
+use monocp_p2::monocp::host::monocp;
+
+#[cfg(target_env = "p1")]
 fn errno_to_error(errno: i32) -> std::io::Error {
     let kind = match errno {
         8 => ErrorKind::BrokenPipe,    // wasiErrnoBadf
@@ -69,8 +83,15 @@ impl Drop for PipeReader {
         if self.handle == 0 {
             return;
         }
+
+        #[cfg(target_env = "p1")]
         unsafe {
             let _ = monocp_pipe_close(self.handle);
+        }
+
+        #[cfg(target_env = "p2")]
+        {
+            monocp::pipe_close(self.handle);
         }
     }
 }
@@ -85,8 +106,15 @@ impl Drop for PipeWriter {
         if self.handle == 0 {
             return;
         }
+
+        #[cfg(target_env = "p1")]
         unsafe {
             let _ = monocp_pipe_close(self.handle);
+        }
+
+        #[cfg(target_env = "p2")]
+        {
+            monocp::pipe_close(self.handle);
         }
     }
 }
@@ -96,14 +124,26 @@ impl Write for PipeWriter {
         if buf.is_empty() {
             return Ok(0);
         }
-        let mut nwritten = 0_u32;
-        let rc = unsafe {
-            monocp_pipe_write(self.handle, buf.as_ptr(), buf.len() as u32, &mut nwritten)
-        };
-        if rc != 0 {
-            return Err(errno_to_error(rc));
+
+        #[cfg(target_env = "p1")]
+        {
+            let mut nwritten = 0_u32;
+            let rc = unsafe {
+                monocp_pipe_write(self.handle, buf.as_ptr(), buf.len() as u32, &mut nwritten)
+            };
+            if rc != 0 {
+                return Err(errno_to_error(rc));
+            }
+            return Ok(nwritten as usize);
         }
-        Ok(nwritten as usize)
+
+        #[cfg(target_env = "p2")]
+        {
+            return Ok(monocp::pipe_write(self.handle, buf) as usize);
+        }
+
+        #[allow(unreachable_code)]
+        Ok(0)
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -112,20 +152,39 @@ impl Write for PipeWriter {
 }
 
 fn pipe() -> Result<(PipeReader, PipeWriter)> {
-    let mut read_handle = 0_u32;
-    let mut write_handle = 0_u32;
-    let rc = unsafe { monocp_pipe_create(&mut read_handle, &mut write_handle) };
-    if rc != 0 {
-        return Err(errno_to_error(rc));
+    #[cfg(target_env = "p1")]
+    {
+        let mut read_handle = 0_u32;
+        let mut write_handle = 0_u32;
+        let rc = unsafe { monocp_pipe_create(&mut read_handle, &mut write_handle) };
+        if rc != 0 {
+            return Err(errno_to_error(rc));
+        }
+        return Ok((
+            PipeReader {
+                handle: read_handle,
+            },
+            PipeWriter {
+                handle: write_handle,
+            },
+        ));
     }
-    Ok((
-        PipeReader {
-            handle: read_handle,
-        },
-        PipeWriter {
-            handle: write_handle,
-        },
-    ))
+
+    #[cfg(target_env = "p2")]
+    {
+        let handles = monocp::pipe_create();
+        return Ok((
+            PipeReader {
+                handle: handles.read,
+            },
+            PipeWriter {
+                handle: handles.write,
+            },
+        ));
+    }
+
+    #[allow(unreachable_code)]
+    Err(Error::other("unsupported target"))
 }
 
 struct FilterWriter {
@@ -192,40 +251,76 @@ impl Drop for FilterWriter {
 }
 
 fn run_filter_command(command: String, reader: PipeReader) -> i32 {
-    let argv = build_argv(&[
-        "brush",
-        "--noprofile",
-        "--norc",
-        "--no-config",
-        "-c",
-        &command,
-    ]);
-    let cwd = String::new();
-    let Ok(argv_ptr) = u32::try_from(argv.as_ptr() as usize) else {
-        return -1;
-    };
-    let Ok(argv_len) = u32::try_from(argv.len()) else {
-        return -1;
-    };
-    let Ok(cwd_ptr) = u32::try_from(cwd.as_ptr() as usize) else {
-        return -1;
-    };
-    let Ok(cwd_len) = u32::try_from(cwd.len()) else {
-        return -1;
-    };
-    let exec_context = MonocpExecContext {
-        argv_ptr,
-        argv_len,
-        cwd_ptr,
-        cwd_len,
-    };
-    let ctx_ptr = std::ptr::from_ref(&exec_context).cast::<u8>();
-    let ctx_len = std::mem::size_of::<MonocpExecContext>();
-    let exit_code = unsafe { monocp_exec_with_context(ctx_ptr, ctx_len, reader.handle(), 0, 0) };
-    drop(reader);
-    exit_code
+    #[cfg(target_env = "p1")]
+    {
+        let argv = build_argv(&[
+            "brush",
+            "--noprofile",
+            "--norc",
+            "--no-config",
+            "-c",
+            &command,
+        ]);
+        let cwd = String::new();
+        let Ok(argv_ptr) = u32::try_from(argv.as_ptr() as usize) else {
+            return -1;
+        };
+        let Ok(argv_len) = u32::try_from(argv.len()) else {
+            return -1;
+        };
+        let Ok(cwd_ptr) = u32::try_from(cwd.as_ptr() as usize) else {
+            return -1;
+        };
+        let Ok(cwd_len) = u32::try_from(cwd.len()) else {
+            return -1;
+        };
+        let exec_context = MonocpExecContext {
+            argv_ptr,
+            argv_len,
+            cwd_ptr,
+            cwd_len,
+        };
+        let ctx_ptr = std::ptr::from_ref(&exec_context).cast::<u8>();
+        let ctx_len = std::mem::size_of::<MonocpExecContext>();
+        let exit_code = unsafe { monocp_exec_with_context(ctx_ptr, ctx_len, reader.handle(), 0, 0) };
+        drop(reader);
+        return exit_code;
+    }
+
+    #[cfg(target_env = "p2")]
+    {
+        let argv: Vec<String> = vec![
+            "brush".to_string(),
+            "--noprofile".to_string(),
+            "--norc".to_string(),
+            "--no-config".to_string(),
+            "-c".to_string(),
+            command,
+        ];
+        let cwd = String::new();
+        let fds = vec![monocp::FdBinding {
+            fd: 0,
+            target: monocp::FdTarget::PipeRead(reader.handle()),
+        }];
+
+        let child_handle = match monocp::spawn_with_context(&argv, &cwd, &fds) {
+            Ok(handle) => handle,
+            Err(_) => return -1,
+        };
+
+        drop(reader);
+
+        return monocp::wait_child(child_handle).unwrap_or(-1);
+    }
+
+    #[allow(unreachable_code)]
+    {
+        drop(reader);
+        -1
+    }
 }
 
+#[cfg(target_env = "p1")]
 fn build_argv(args: &[&str]) -> Vec<u8> {
     let mut argv: Vec<u8> = Vec::new();
     for arg in args {

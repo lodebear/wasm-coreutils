@@ -61,34 +61,44 @@ fn args_into_buffer<'a>(
         return Ok(());
     };
 
-    // On Unix (and wasi), OsStrs are just &[u8]'s underneath...
-    #[cfg(any(unix, target_os = "wasi"))]
-    {
-        #[cfg(unix)]
-        use std::os::unix::ffi::OsStrExt;
-        #[cfg(target_os = "wasi")]
-        use std::os::wasi::ffi::OsStrExt;
-
-        for part in itertools::intersperse(i.map(|a| a.as_bytes()), b" ") {
-            buf.extend_from_slice(part);
+    let mut first = true;
+    for part in i {
+        if !first {
+            buf.push(b' ');
         }
-    }
-
-    // But, on Windows, we must hop through a String.
-    #[cfg(not(any(unix, target_os = "wasi")))]
-    {
-        for part in itertools::intersperse(i.map(|a| a.to_str()), Some(" ")) {
-            let bytes = match part {
-                Some(part) => part.as_bytes(),
-                None => return Err(translate!("yes-error-invalid-utf8").into()),
-            };
-            buf.extend_from_slice(bytes);
-        }
+        first = false;
+        append_os_bytes(buf, part)?;
     }
 
     buf.push(b'\n');
 
     Ok(())
+}
+
+fn append_os_bytes(buf: &mut Vec<u8>, value: &OsString) -> Result<(), Box<dyn Error>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        buf.extend_from_slice(value.as_bytes());
+        return Ok(());
+    }
+
+    #[cfg(all(target_os = "wasi", target_env = "p1"))]
+    {
+        use std::os::wasi::ffi::OsStrExt;
+        buf.extend_from_slice(value.as_bytes());
+        return Ok(());
+    }
+
+    #[cfg(not(any(unix, all(target_os = "wasi", target_env = "p1"))))]
+    {
+        let text = value.to_string_lossy();
+        buf.extend_from_slice(text.as_bytes());
+        return Ok(());
+    }
+
+    #[allow(unreachable_code)]
+    Err(translate!("yes-error-invalid-utf8").into())
 }
 
 /// Assumes buf holds a single output line forged from the command line arguments, copies it

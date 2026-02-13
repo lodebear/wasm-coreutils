@@ -24,6 +24,9 @@ uucore = { workspace = true, features = ["fs", "parser-size"] }
 thiserror = { workspace = true }
 fluent = { workspace = true }
 
+[target.'cfg(all(target_os = "wasi", target_env = "p2"))'.dependencies]
+wit-bindgen = "0.46.0"
+
 [[bin]]
 name = "split"
 path = "src/main.rs"

@@ -1,5 +1,5 @@
-# Known-good WASI (wasm32-wasip1) utility crates.
-# Update this list as additional utils are fixed for WASI.
+# Known-good WASI preview2 (wasm32-wasip2) utility crates.
+# Update this list as additional utils are fixed for preview2.
 
 uu_arch
 uu_b2sum
