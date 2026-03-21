@@ -40,6 +40,69 @@ use crate::{Line, print_sorted};
 const START_BUFFER_SIZE: usize = 8_000;
 
 /// Sort files by using auxiliary files for storing intermediate chunks (if needed), and output the result.
+/// WASI-specific single-threaded sort: reads all input into memory, sorts, and
+/// outputs. Thread spawning is not supported on WASI, so we bypass the
+/// reader/sorter thread architecture entirely.
+#[cfg(target_os = "wasi")]
+pub fn ext_sort(
+    files: &mut impl Iterator<Item = UResult<Box<dyn Read + Send>>>,
+    settings: &GlobalSettings,
+    output: Output,
+    _tmp_dir: &mut TmpDirWrapper,
+) -> UResult<()> {
+    let separator = settings.line_ending.into();
+    let mut input = Vec::new();
+    for file in files {
+        file?.read_to_end(&mut input)?;
+    }
+    if input.is_empty() {
+        return Ok(());
+    }
+    let mut chunk = chunks::Chunk::try_new(input, |buf| {
+        let mut lines = Vec::new();
+        let mut line_data = crate::LineData {
+            selections: Vec::new(),
+            num_infos: Vec::new(),
+            parsed_floats: Vec::new(),
+            line_num_floats: Vec::new(),
+        };
+        let mut token_buffer = Vec::new();
+        let mut line_count_hint: usize = 0;
+        chunks::parse_lines_into(
+            buf,
+            &mut lines,
+            &mut line_data,
+            &mut token_buffer,
+            &mut line_count_hint,
+            separator,
+            settings,
+        );
+        Ok::<_, std::io::Error>(chunks::ChunkContents {
+            lines,
+            line_data,
+            token_buffer,
+            line_count_hint,
+        })
+    })?;
+    chunk.with_dependent_mut(|_, contents| {
+        sort_by(&mut contents.lines, settings, &contents.line_data);
+    });
+    if settings.unique {
+        print_sorted(
+            chunk.lines().iter().dedup_by(|a, b| {
+                compare_by(a, b, settings, chunk.line_data(), chunk.line_data())
+                    == Ordering::Equal
+            }),
+            settings,
+            output,
+        )?;
+    } else {
+        print_sorted(chunk.lines().iter(), settings, output)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "wasi"))]
 pub fn ext_sort(
     files: &mut impl Iterator<Item = UResult<Box<dyn Read + Send>>>,
     settings: &GlobalSettings,

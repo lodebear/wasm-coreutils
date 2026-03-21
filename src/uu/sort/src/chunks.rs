@@ -235,6 +235,19 @@ pub fn read<T: Read>(
 }
 
 /// Split `read` into `Line`s, and add them to `lines`.
+/// Expose parse_lines for the WASI single-threaded sort path.
+pub fn parse_lines_into<'a>(
+    read: &'a [u8],
+    lines: &mut Vec<Line<'a>>,
+    line_data: &mut LineData<'a>,
+    token_buffer: &mut Vec<Range<usize>>,
+    line_count_hint: &mut usize,
+    separator: u8,
+    settings: &GlobalSettings,
+) {
+    parse_lines(read, lines, line_data, token_buffer, line_count_hint, separator, settings);
+}
+
 fn parse_lines<'a>(
     read: &'a [u8],
     lines: &mut Vec<Line<'a>>,

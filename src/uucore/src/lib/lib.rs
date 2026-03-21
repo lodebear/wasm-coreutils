@@ -194,6 +194,31 @@ fn startup_pwd_cwd() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// Initializes the temporary directory for WASI utilities.
+///
+/// On WASI, `std::env::temp_dir()` unconditionally panics with "no filesystem
+/// on wasm". This function reads the `TMPDIR` environment variable (which the
+/// monocp host sets to `/tmp` and mounts as a writable per-thread directory)
+/// and calls `tempfile::env::override_temp_dir()` so that all subsequent uses
+/// of the `tempfile` crate work without ever touching the panicking stdlib
+/// function.
+///
+/// This is a no-op on non-WASI platforms.
+pub fn initialize_wasi_temp_dir() {
+    #[cfg(target_os = "wasi")]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let path = std::env::var("TMPDIR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+            let _ = tempfile::env::override_temp_dir(&path);
+        });
+    }
+}
+
 /// Initializes the process working directory for WASI utilities.
 ///
 /// This is a no-op on non-WASI platforms.

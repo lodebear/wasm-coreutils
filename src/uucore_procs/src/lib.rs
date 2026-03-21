@@ -34,6 +34,7 @@ pub fn main(_args: TokenStream, stream: TokenStream) -> TokenStream {
         uucore::init_startup_state_capture!();
 
         pub fn uumain(args: impl uucore::Args) -> i32 {
+            uucore::initialize_wasi_temp_dir();
             uucore::initialize_process_cwd();
             #stream
 

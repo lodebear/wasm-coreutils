@@ -2002,7 +2002,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut tmp_dir = TmpDirWrapper::new(
         matches
             .get_one::<String>(options::TMP_DIR)
-            .map_or_else(env::temp_dir, PathBuf::from),
+            .map_or_else(tempfile::env::temp_dir, PathBuf::from),
     );
 
     settings.compress_prog = matches
@@ -2460,8 +2460,14 @@ fn exec(
 
 fn sort_by<'a>(unsorted: &mut Vec<Line<'a>>, settings: &GlobalSettings, line_data: &LineData<'a>) {
     if settings.stable || settings.unique {
+        #[cfg(target_os = "wasi")]
+        unsorted.sort_by(|a, b| compare_by(a, b, settings, line_data, line_data));
+        #[cfg(not(target_os = "wasi"))]
         unsorted.par_sort_by(|a, b| compare_by(a, b, settings, line_data, line_data));
     } else {
+        #[cfg(target_os = "wasi")]
+        unsorted.sort_unstable_by(|a, b| compare_by(a, b, settings, line_data, line_data));
+        #[cfg(not(target_os = "wasi"))]
         unsorted.par_sort_unstable_by(|a, b| compare_by(a, b, settings, line_data, line_data));
     }
 }

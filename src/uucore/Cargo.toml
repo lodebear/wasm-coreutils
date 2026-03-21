@@ -107,6 +107,9 @@ xattr = { workspace = true, optional = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 
+[target.'cfg(target_os = "wasi")'.dependencies]
+tempfile = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }
 
