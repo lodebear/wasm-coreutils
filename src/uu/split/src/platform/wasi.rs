@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::io::{BufWriter, Error, ErrorKind, Result, Write};
 use std::path::Path;
+#[cfg(target_env = "p1")]
 use std::thread::JoinHandle;
 
 use uucore::error::USimpleError;
@@ -189,17 +190,29 @@ fn pipe() -> Result<(PipeReader, PipeWriter)> {
 
 struct FilterWriter {
     writer: Option<PipeWriter>,
+    #[cfg(target_env = "p1")]
     join: Option<JoinHandle<i32>>,
+    #[cfg(target_env = "p2")]
+    child: u64,
 }
 
 impl FilterWriter {
     fn new(command: &str, filepath: &str) -> Result<Self> {
         let (reader, writer) = pipe()?;
-        let command = format!("export FILE={}; {}", shell_escape(filepath), command);
-        let join = std::thread::spawn(move || run_filter_command(command, reader));
+        #[cfg(target_env = "p1")]
+        let join = {
+            let command = format!("export FILE={}; {}", shell_escape(filepath), command);
+            std::thread::spawn(move || run_filter_command(command, reader))
+        };
+        // The host runs the child concurrently. Preview 2 has no guest threads.
+        #[cfg(target_env = "p2")]
+        let child = spawn_filter(command, filepath, reader)?;
         Ok(Self {
             writer: Some(writer),
+            #[cfg(target_env = "p1")]
             join: Some(join),
+            #[cfg(target_env = "p2")]
+            child,
         })
     }
 }
@@ -222,11 +235,22 @@ impl Write for FilterWriter {
 
 impl Drop for FilterWriter {
     fn drop(&mut self) {
+        // Send EOF before waiting so the filter can finish reading.
         self.writer.take();
-        let Some(join) = self.join.take() else {
-            return;
+        #[cfg(target_env = "p1")]
+        let status = {
+            let Some(join) = self.join.take() else {
+                return;
+            };
+            join.join()
         };
-        match join.join() {
+        #[cfg(target_env = "p2")]
+        let status = {
+            let status = monocp::wait_child(self.child);
+            monocp::close_child(self.child);
+            status
+        };
+        match status {
             Ok(exit_code) => {
                 if exit_code < 0 {
                     show!(USimpleError::new(
@@ -250,74 +274,63 @@ impl Drop for FilterWriter {
     }
 }
 
+#[cfg(target_env = "p1")]
 fn run_filter_command(command: String, reader: PipeReader) -> i32 {
-    #[cfg(target_env = "p1")]
-    {
-        let argv = build_argv(&[
-            "brush",
-            "--noprofile",
-            "--norc",
-            "--no-config",
-            "-c",
-            &command,
-        ]);
-        let cwd = String::new();
-        let Ok(argv_ptr) = u32::try_from(argv.as_ptr() as usize) else {
-            return -1;
-        };
-        let Ok(argv_len) = u32::try_from(argv.len()) else {
-            return -1;
-        };
-        let Ok(cwd_ptr) = u32::try_from(cwd.as_ptr() as usize) else {
-            return -1;
-        };
-        let Ok(cwd_len) = u32::try_from(cwd.len()) else {
-            return -1;
-        };
-        let exec_context = MonocpExecContext {
-            argv_ptr,
-            argv_len,
-            cwd_ptr,
-            cwd_len,
-        };
-        let ctx_ptr = std::ptr::from_ref(&exec_context).cast::<u8>();
-        let ctx_len = std::mem::size_of::<MonocpExecContext>();
-        let exit_code = unsafe { monocp_exec_with_context(ctx_ptr, ctx_len, reader.handle(), 0, 0) };
-        drop(reader);
-        return exit_code;
-    }
+    let argv = build_argv(&[
+        "brush",
+        "--noprofile",
+        "--norc",
+        "--no-config",
+        "-c",
+        &command,
+    ]);
+    let cwd = String::new();
+    let Ok(argv_ptr) = u32::try_from(argv.as_ptr() as usize) else {
+        return -1;
+    };
+    let Ok(argv_len) = u32::try_from(argv.len()) else {
+        return -1;
+    };
+    let Ok(cwd_ptr) = u32::try_from(cwd.as_ptr() as usize) else {
+        return -1;
+    };
+    let Ok(cwd_len) = u32::try_from(cwd.len()) else {
+        return -1;
+    };
+    let exec_context = MonocpExecContext {
+        argv_ptr,
+        argv_len,
+        cwd_ptr,
+        cwd_len,
+    };
+    let ctx_ptr = std::ptr::from_ref(&exec_context).cast::<u8>();
+    let ctx_len = std::mem::size_of::<MonocpExecContext>();
+    let exit_code = unsafe { monocp_exec_with_context(ctx_ptr, ctx_len, reader.handle(), 0, 0) };
+    drop(reader);
+    exit_code
+}
 
-    #[cfg(target_env = "p2")]
-    {
-        let argv: Vec<String> = vec![
-            "brush".to_string(),
-            "--noprofile".to_string(),
-            "--norc".to_string(),
-            "--no-config".to_string(),
-            "-c".to_string(),
-            command,
-        ];
-        let cwd = String::new();
-        let fds = vec![monocp::FdBinding {
-            fd: 0,
-            target: monocp::FdTarget::PipeRead(reader.handle()),
-        }];
-
-        let child_handle = match monocp::spawn_with_context(&argv, &cwd, &fds) {
-            Ok(handle) => handle,
-            Err(_) => return -1,
-        };
-
-        drop(reader);
-
-        return monocp::wait_child(child_handle).unwrap_or(-1);
-    }
-
-    #[allow(unreachable_code)]
-    {
-        drop(reader);
-        -1
-    }
+#[cfg(target_env = "p2")]
+fn spawn_filter(command: &str, filepath: &str, reader: PipeReader) -> Result<u64> {
+    let argv = [
+        "brush",
+        "--noprofile",
+        "--norc",
+        "--no-config",
+        "-c",
+        command,
+    ]
+    .map(str::to_owned);
+    let cwd = std::env::var("PWD").map_err(Error::other)?;
+    let fds = [monocp::FdBinding {
+        fd: 0,
+        target: monocp::FdTarget::PipeRead(reader.handle()),
+    }];
+    let mut env: Vec<_> = std::env::vars()
+        .filter(|(name, _)| name != "FILE")
+        .collect();
+    env.push(("FILE".to_owned(), filepath.to_owned()));
+    monocp::spawn_with_context(&argv, &cwd, &fds, &env).map_err(Error::other)
 }
 
 #[cfg(target_env = "p1")]
@@ -330,6 +343,7 @@ fn build_argv(args: &[&str]) -> Vec<u8> {
     argv
 }
 
+#[cfg(target_env = "p1")]
 fn shell_escape(value: &str) -> String {
     if value.is_empty() {
         return "''".to_string();

@@ -32,7 +32,8 @@ interface monocp {
     target: fd-target,
   }
 
-  spawn-with-context: func(argv: list<string>, cwd: string, fds: list<fd-binding>) -> result<u64, string>;
+  /// env is the complete child environment, including command-local assignments.
+  spawn-with-context: func(argv: list<string>, cwd: string, fds: list<fd-binding>, env: list<tuple<string, string>>) -> result<u64, string>;
   wait-child: func(child-handle: u64) -> result<s32, string>;
   try-wait-child: func(child-handle: u64) -> option<s32>;
   close-child: func(child-handle: u64);
