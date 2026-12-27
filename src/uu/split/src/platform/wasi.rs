@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::io::{BufWriter, Error, ErrorKind, Result, Write};
 use std::path::Path;
+#[cfg(target_env = "p1")]
 use std::thread::JoinHandle;
 
 use uucore::error::USimpleError;
@@ -139,7 +140,11 @@ impl Write for PipeWriter {
 
         #[cfg(target_env = "p2")]
         {
-            return Ok(monocp::pipe_write(self.handle, buf) as usize);
+            // A filter may exit successfully without consuming the whole part.
+            return match monocp::pipe_write(self.handle, buf) {
+                0 => Err(ErrorKind::BrokenPipe.into()),
+                n => Ok(n as usize),
+            };
         }
 
         #[allow(unreachable_code)]
@@ -189,17 +194,25 @@ fn pipe() -> Result<(PipeReader, PipeWriter)> {
 
 struct FilterWriter {
     writer: Option<PipeWriter>,
+    #[cfg(target_env = "p1")]
     join: Option<JoinHandle<i32>>,
+    #[cfg(target_env = "p2")]
+    child: u64,
 }
 
 impl FilterWriter {
     fn new(command: &str, filepath: &str) -> Result<Self> {
         let (reader, writer) = pipe()?;
         let command = format!("export FILE={}; {}", shell_escape(filepath), command);
-        let join = std::thread::spawn(move || run_filter_command(command, reader));
         Ok(Self {
             writer: Some(writer),
-            join: Some(join),
+            #[cfg(target_env = "p1")]
+            join: Some(std::thread::spawn(move || {
+                run_filter_command(command, reader)
+            })),
+            // The host runs the filter while split writes to the pipe.
+            #[cfg(target_env = "p2")]
+            child: spawn_filter(command, reader)?,
         })
     }
 }
@@ -222,102 +235,88 @@ impl Write for FilterWriter {
 
 impl Drop for FilterWriter {
     fn drop(&mut self) {
+        // Close stdin before waiting so the filter can read through EOF.
         self.writer.take();
-        let Some(join) = self.join.take() else {
-            return;
+        #[cfg(target_env = "p1")]
+        let status = self
+            .join
+            .take()
+            .and_then(|join| join.join().ok())
+            .unwrap_or(-1);
+        #[cfg(target_env = "p2")]
+        let status = match monocp::wait_child(self.child) {
+            Ok(code) => code,
+            Err(error) => {
+                show!(USimpleError::new(1, error));
+                return;
+            }
         };
-        match join.join() {
-            Ok(exit_code) => {
-                if exit_code < 0 {
-                    show!(USimpleError::new(
-                        1,
-                        translate!("split-error-shell-process-terminated")
-                    ));
-                } else if exit_code != 0 {
-                    show!(USimpleError::new(
-                        1,
-                        translate!("split-error-shell-process-returned", "code" => exit_code)
-                    ));
-                }
-            }
-            Err(_) => {
-                show!(USimpleError::new(
-                    1,
-                    translate!("split-error-shell-process-terminated")
-                ));
-            }
+        if status < 0 {
+            show!(USimpleError::new(
+                1,
+                translate!("split-error-shell-process-terminated")
+            ));
+        } else if status != 0 {
+            show!(USimpleError::new(
+                1,
+                translate!("split-error-shell-process-returned", "code" => status)
+            ));
         }
     }
 }
 
+#[cfg(target_env = "p1")]
 fn run_filter_command(command: String, reader: PipeReader) -> i32 {
-    #[cfg(target_env = "p1")]
-    {
-        let argv = build_argv(&[
-            "brush",
-            "--noprofile",
-            "--norc",
-            "--no-config",
-            "-c",
-            &command,
-        ]);
-        let cwd = String::new();
-        let Ok(argv_ptr) = u32::try_from(argv.as_ptr() as usize) else {
-            return -1;
-        };
-        let Ok(argv_len) = u32::try_from(argv.len()) else {
-            return -1;
-        };
-        let Ok(cwd_ptr) = u32::try_from(cwd.as_ptr() as usize) else {
-            return -1;
-        };
-        let Ok(cwd_len) = u32::try_from(cwd.len()) else {
-            return -1;
-        };
-        let exec_context = MonocpExecContext {
-            argv_ptr,
-            argv_len,
-            cwd_ptr,
-            cwd_len,
-        };
-        let ctx_ptr = std::ptr::from_ref(&exec_context).cast::<u8>();
-        let ctx_len = std::mem::size_of::<MonocpExecContext>();
-        let exit_code = unsafe { monocp_exec_with_context(ctx_ptr, ctx_len, reader.handle(), 0, 0) };
-        drop(reader);
-        return exit_code;
-    }
+    let argv = build_argv(&[
+        "brush",
+        "--noprofile",
+        "--norc",
+        "--no-config",
+        "-c",
+        &command,
+    ]);
+    let cwd = String::new();
+    let Ok(argv_ptr) = u32::try_from(argv.as_ptr() as usize) else {
+        return -1;
+    };
+    let Ok(argv_len) = u32::try_from(argv.len()) else {
+        return -1;
+    };
+    let Ok(cwd_ptr) = u32::try_from(cwd.as_ptr() as usize) else {
+        return -1;
+    };
+    let Ok(cwd_len) = u32::try_from(cwd.len()) else {
+        return -1;
+    };
+    let exec_context = MonocpExecContext {
+        argv_ptr,
+        argv_len,
+        cwd_ptr,
+        cwd_len,
+    };
+    let ctx_ptr = std::ptr::from_ref(&exec_context).cast::<u8>();
+    let ctx_len = std::mem::size_of::<MonocpExecContext>();
+    let exit_code = unsafe { monocp_exec_with_context(ctx_ptr, ctx_len, reader.handle(), 0, 0) };
+    drop(reader);
+    exit_code
+}
 
-    #[cfg(target_env = "p2")]
-    {
-        let argv: Vec<String> = vec![
-            "brush".to_string(),
-            "--noprofile".to_string(),
-            "--norc".to_string(),
-            "--no-config".to_string(),
-            "-c".to_string(),
-            command,
-        ];
-        let cwd = String::new();
-        let fds = vec![monocp::FdBinding {
-            fd: 0,
-            target: monocp::FdTarget::PipeRead(reader.handle()),
-        }];
-
-        let child_handle = match monocp::spawn_with_context(&argv, &cwd, &fds) {
-            Ok(handle) => handle,
-            Err(_) => return -1,
-        };
-
-        drop(reader);
-
-        return monocp::wait_child(child_handle).unwrap_or(-1);
-    }
-
-    #[allow(unreachable_code)]
-    {
-        drop(reader);
-        -1
-    }
+#[cfg(target_env = "p2")]
+fn spawn_filter(command: String, reader: PipeReader) -> Result<u64> {
+    let argv = [
+        "brush".to_owned(),
+        "--noprofile".to_owned(),
+        "--norc".to_owned(),
+        "--no-config".to_owned(),
+        "-c".to_owned(),
+        command,
+    ];
+    let cwd = std::env::var("PWD").map_err(Error::other)?;
+    let fds = [monocp::FdBinding {
+        fd: 0,
+        target: monocp::FdTarget::PipeRead(reader.handle()),
+    }];
+    monocp::spawn_with_context(&argv, &cwd, &fds).map_err(Error::other)
 }
 
 #[cfg(target_env = "p1")]
@@ -380,9 +379,10 @@ pub fn instantiate_current_writer(
             };
             Ok(BufWriter::new(Box::new(file) as Box<dyn Write>))
         }
-        Some(filter_command) => Ok(BufWriter::new(Box::new(
-            FilterWriter::new(filter_command, filename)?,
-        ) as Box<dyn Write>)),
+        Some(filter_command) => Ok(BufWriter::new(Box::new(FilterWriter::new(
+            filter_command,
+            filename,
+        )?) as Box<dyn Write>)),
     }
 }
 
